@@ -56,6 +56,7 @@ func (w *Window) Animate(target *st.View) {
 func (w *Window) cancelViewAnimation() { w.animation = nil; w.viewAnimating.Store(false) }
 
 func (w *Window) advanceViewAnimation(now time.Time) {
+	w.advanceKeyNav(now)
 	a := w.animation
 	if a == nil {
 		return
@@ -108,7 +109,7 @@ func (w *Window) advanceViewAnimation(now time.Time) {
 }
 
 func (w *Window) scheduleViewAnimation(gtx layout.Context) {
-	if w.viewAnimating.Load() {
+	if w.viewAnimating.Load() || w.keyNavActive() {
 		gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(viewFrameInterval)})
 	}
 }

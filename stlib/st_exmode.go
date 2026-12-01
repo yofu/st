@@ -40,6 +40,7 @@ var (
 		"cw/eak":           complete.MustCompile(":cweak _ _ _ _", nil),
 		"pla/te":           complete.MustCompile(":plate _ _", nil),
 		"ang/le":           complete.MustCompile(":angle _ _ _ _", nil),
+		"sha/pe":           complete.MustCompile(":shape off", nil),
 		"fixr/otate":       complete.MustCompile(":fixrotate", nil),
 		"fixm/ove":         complete.MustCompile(":fixmove", nil),
 		"noun/do":          complete.MustCompile(":noundo", nil),
@@ -425,164 +426,52 @@ func exCommand(stw ExModer, command string, input []interface{}, output *[]inter
 		if !openArtifact("workspace", dir) {
 			Explorer(dir)
 		}
-	case "hkyou":
+	case "shape":
 		if usage {
-			return Usage(":hkyou h b tw tf")
+			return Usage(":shape off")
 		}
-		if narg < 5 {
-			return NotEnoughArgs(":hkyou")
+		if narg < 2 || strings.EqualFold(args[1], "off") {
+			if box := stw.TextBox("SHAPE"); box != nil {
+				box.Clear()
+				box.Hide()
+			}
+			return nil
 		}
-		al, err := NewHKYOU(args[1:5])
-		if err != nil {
-			return err
+		return Usage(":shape off")
+	case "hkyou", "hweak", "cross", "rpipe", "cpipe", "tkyou", "tweak", "ckyou", "cweak", "plate", "angle":
+		type shapeSpec struct {
+			usage string
+			narg  int
+			make  func([]string) (Shape, error)
 		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
+		specs := map[string]shapeSpec{
+			"hkyou": {":hkyou h b tw tf", 5, func(a []string) (Shape, error) { return NewHKYOU(a) }},
+			"hweak": {":hweak h b tw tf", 5, func(a []string) (Shape, error) { return NewHWEAK(a) }},
+			"cross": {":cross h b tw tf h b tw tf", 9, func(a []string) (Shape, error) { return NewCROSS(a) }},
+			"rpipe": {":rpipe h b tw tf", 5, func(a []string) (Shape, error) { return NewRPIPE(a) }},
+			"cpipe": {":cpipe d t", 3, func(a []string) (Shape, error) { return NewCPIPE(a) }},
+			"tkyou": {":tkyou h b tw tf", 5, func(a []string) (Shape, error) { return NewTKYOU(a) }},
+			"tweak": {":tweak h b tw tf", 5, func(a []string) (Shape, error) { return NewTWEAK(a) }},
+			"ckyou": {":ckyou h b tw tf", 5, func(a []string) (Shape, error) { return NewCKYOU(a) }},
+			"cweak": {":cweak h b tw tf", 5, func(a []string) (Shape, error) { return NewCWEAK(a) }},
+			"plate": {":plate h b", 3, func(a []string) (Shape, error) { return NewPLATE(a) }},
+			"angle": {":angle h b tw tf", 5, func(a []string) (Shape, error) { return NewANGLE(a) }},
 		}
-	case "hweak":
+		sp := specs[cname]
 		if usage {
-			return Usage(":hweak h b tw tf")
+			return Usage(sp.usage)
 		}
-		if narg < 5 {
-			return NotEnoughArgs(":hweak")
+		if narg == 2 && strings.EqualFold(args[1], "off") {
+			if box := stw.TextBox("SHAPE"); box != nil {
+				box.Clear()
+				box.Hide()
+			}
+			return nil
 		}
-		al, err := NewHWEAK(args[1:5])
-		if err != nil {
-			return err
+		if narg < sp.narg {
+			return NotEnoughArgs(":" + cname)
 		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
-		}
-	case "cross":
-		if usage {
-			return Usage(":cross h b tw tf h b tw tf")
-		}
-		if narg < 9 {
-			return NotEnoughArgs(":cross")
-		}
-		al, err := NewCROSS(args[1:9])
-		if err != nil {
-			return err
-		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
-		}
-	case "rpipe":
-		if usage {
-			return Usage(":rpipe h b tw tf")
-		}
-		if narg < 5 {
-			return NotEnoughArgs(":rpipe")
-		}
-		al, err := NewRPIPE(args[1:5])
-		if err != nil {
-			return err
-		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
-		}
-	case "cpipe":
-		if usage {
-			return Usage(":cpipe d t")
-		}
-		if narg < 3 {
-			return NotEnoughArgs(":cpipe")
-		}
-		al, err := NewCPIPE(args[1:3])
-		if err != nil {
-			return err
-		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
-		}
-	case "tkyou":
-		if usage {
-			return Usage(":tkyou h b tw tf")
-		}
-		if narg < 5 {
-			return NotEnoughArgs(":tkyou")
-		}
-		al, err := NewTKYOU(args[1:5])
-		if err != nil {
-			return err
-		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
-		}
-	case "tweak":
-		if usage {
-			return Usage(":tweak h b tw tf")
-		}
-		if narg < 5 {
-			return NotEnoughArgs(":tweak")
-		}
-		al, err := NewTWEAK(args[1:5])
-		if err != nil {
-			return err
-		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
-		}
-	case "ckyou":
-		if usage {
-			return Usage(":ckyou h b tw tf")
-		}
-		if narg < 5 {
-			return NotEnoughArgs(":ckyou")
-		}
-		al, err := NewCKYOU(args[1:5])
-		if err != nil {
-			return err
-		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
-		}
-	case "cweak":
-		if usage {
-			return Usage(":cweak h b tw tf")
-		}
-		if narg < 5 {
-			return NotEnoughArgs(":cweak")
-		}
-		al, err := NewCWEAK(args[1:5])
-		if err != nil {
-			return err
-		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
-		}
-	case "plate":
-		if usage {
-			return Usage(":plate h b")
-		}
-		if narg < 3 {
-			return NotEnoughArgs(":plate")
-		}
-		al, err := NewPLATE(args[1:3])
-		if err != nil {
-			return err
-		}
-		stw.ShapeData(al)
-		if pipe {
-			sender = []interface{}{al}
-		}
-	case "angle":
-		if usage {
-			return Usage(":angle h b tw tf")
-		}
-		if narg < 5 {
-			return NotEnoughArgs(":angle")
-		}
-		al, err := NewANGLE(args[1:5])
+		al, err := sp.make(args[1:sp.narg])
 		if err != nil {
 			return err
 		}

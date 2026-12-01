@@ -740,15 +740,15 @@ func TestGioIUPShortcutsAndAxisRangeCommands(t *testing.T) {
 		t.Fatalf("Ctrl+D did not update Zrange: %v", f.Show.Zrange)
 	}
 
-	// 2) Ctrl+A shows all, Ctrl+H hides selected.
+	// 2) Ctrl+A shows all, Ctrl+Shift+D hides selected.
 	sendCtrl("A", key.ModCtrl)
 	if eCol1.IsHidden(f.Show) || eFloor1.IsHidden(f.Show) {
 		t.Fatal("Ctrl+A did not restore all elements")
 	}
 	w.SelectElem([]*st.Elem{eCol2})
-	sendCtrl("H", key.ModCtrl)
+	sendCtrl("D", key.ModCtrl|key.ModShift)
 	if !eCol2.IsHidden(f.Show) || eGround.IsHidden(f.Show) {
-		t.Fatal("Ctrl+H did not hide selected element only")
+		t.Fatal("Ctrl+Shift+D did not hide selected element only")
 	}
 
 	// 3) Ctrl+Shift+A selects all currently visible elements.
@@ -792,11 +792,11 @@ func TestGioIUPShortcutsAndAxisRangeCommands(t *testing.T) {
 		t.Fatalf("second Ctrl+U did not restore unit: %v", f.Show.Unit)
 	}
 
-	// 7) Ctrl+Shift+L locks selected, Ctrl+Shift+U unlocks all.
+	// 7) Alt+L locks selected, Ctrl+Shift+U unlocks all.
 	w.SelectElem([]*st.Elem{eGround})
-	sendCtrl("L", key.ModCtrl|key.ModShift)
+	sendCtrl("L", key.ModAlt)
 	if !eGround.Lock {
-		t.Fatal("Ctrl+Shift+L did not lock selected element")
+		t.Fatal("Alt+L did not lock selected element")
 	}
 	sendCtrl("U", key.ModCtrl|key.ModShift)
 	if eGround.Lock {
@@ -1006,5 +1006,282 @@ func TestGioDrawingPenUIAndCommands(t *testing.T) {
 	w.ExecCommand(":pen reset")
 	if lp, pp := w.LinePen(), w.PlatePen(); lp.Sect != 0 || lp.Etype != st.NULL || pp.Sect != 0 || pp.Etype != st.NULL {
 		t.Fatalf(":pen reset left pen set: line=%+v plate=%+v", lp, pp)
+	}
+}
+
+func TestGioSectionAndShapeOverlayDisplay(t *testing.T) {
+	h := newUIHarness(t)
+	w := h.w
+	f := w.frame
+	prop := &st.Prop{Num: 101}
+	f.Props[101] = prop
+	sec := f.AddSect(101)
+	sec.Name = "H-400x200x8x13"
+	fig := st.NewFig()
+	fig.Num = 1
+	fig.Prop = prop
+	fig.Value["AREA"] = 84.12
+	fig.Value["IXX"] = 23700
+	fig.Value["IYY"] = 1740
+	sec.Figs = []*st.Fig{fig}
+	hk, err := st.NewHKYOU([]string{"40", "20", "0.8", "1.3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec.Allow = &st.SColumn{
+		Shape: hk,
+		Etype: "COLUMN",
+	}
+
+	// Initial frame so canvasSize is populated.
+	h.frame()
+
+	// 1) :sec 101 displays SECTION in the bottom-left corner of the canvas (avoiding right-side rate legend).
+	w.ExecCommand(":sec 101")
+	h.frame()
+	secBox := w.TextBox("SECTION")
+	if secBox.IsHidden(f.Show) {
+		t.Fatal("SECTION textbox should be visible after :sec 101")
+	}
+	secText := strings.Join(secBox.Text(), "\n")
+	if !strings.Contains(secText, "SECT 101") || !strings.Contains(secText, "H-400x200x8x13") || !strings.Contains(secText, "HKYOU") {
+		t.Fatalf("unexpected SECTION text:\n%s", secText)
+	}
+	secRect, ok := w.textBoxRects["SECTION"]
+	if !ok || secRect.Empty() {
+		t.Fatalf("SECTION rect was not recorded: %v", secRect)
+	}
+	if secRect.Max.X > w.canvasSize.X || secRect.Max.Y > w.canvasSize.Y || secRect.Min.X < 0 || secRect.Min.Y < 0 {
+		t.Fatalf("SECTION rect %v escapes canvas %v", secRect, w.canvasSize)
+	}
+	if secRect.Min.X > w.canvasSize.X/4 || secRect.Min.Y < w.canvasSize.Y/3 {
+		t.Fatalf("SECTION rect %v should be anchored near bottom-left of %v", secRect, w.canvasSize)
+	}
+
+	// 2) Wheel scroll over SECTION scrolls the textbox instead of zooming the 3D view,
+	//    and keeps the translucent panel height and width stable.
+	origGfact := f.View.Gfact
+	origLine0 := secBox.Text()[0]
+	center := f32.Pt(float32(secRect.Min.X+secRect.Dx()/2), float32(secRect.Min.Y+secRect.Dy()/2))
+	for i := 0; i < 4; i++ {
+		w.handlePointer(pointer.Event{Kind: pointer.Scroll, Position: center, Scroll: f32.Pt(0, 1)})
+	}
+	h.frame()
+	if f.View.Gfact != origGfact {
+		t.Fatalf("wheel over SECTION zoomed view: gfact=%v want %v", f.View.Gfact, origGfact)
+	}
+	if got := secBox.Text()[0]; got == origLine0 {
+		t.Fatalf("wheel down did not scroll SECTION textbox (still %q)", got)
+	}
+	scrolledRect := w.textBoxRects["SECTION"]
+	if scrolledRect.Dy() != secRect.Dy() || scrolledRect.Dx() != secRect.Dx() {
+		t.Fatalf("SECTION panel size changed on scroll: before=%v after=%v", secRect, scrolledRect)
+	}
+	for i := 0; i < 4; i++ {
+		w.handlePointer(pointer.Event{Kind: pointer.Scroll, Position: center, Scroll: f32.Pt(0, -1)})
+	}
+	h.frame()
+	if got := secBox.Text()[0]; got != origLine0 {
+		t.Fatalf("wheel up did not scroll SECTION back to %q, got %q", origLine0, got)
+	}
+
+	// 3) :hkyou shows SHAPE at bottom-left without overlapping SECTION.
+	w.ExecCommand(":hkyou 40 20 0.8 1.3")
+	h.frame()
+	shapeBox := w.TextBox("SHAPE")
+	if shapeBox.IsHidden(f.Show) {
+		t.Fatal("SHAPE textbox should be visible after :hkyou")
+	}
+	shapeText := strings.Join(shapeBox.Text(), "\n")
+	for _, want := range []string{"HKYOU", "A   =", "Ix  =", "Iy  =", "Zx  =", "Zy  ="} {
+		if !strings.Contains(shapeText, want) {
+			t.Fatalf("SHAPE text missing %q:\n%s", want, shapeText)
+		}
+	}
+	shapeRect := w.textBoxRects["SHAPE"]
+	secRectBoth := w.textBoxRects["SECTION"]
+	if shapeRect.Empty() || secRectBoth.Empty() {
+		t.Fatalf("expected both SHAPE (%v) and SECTION (%v) rects", shapeRect, secRectBoth)
+	}
+	if inter := shapeRect.Intersect(secRectBoth); !inter.Empty() {
+		t.Fatalf("SHAPE %v and SECTION %v overlap by %v", shapeRect, secRectBoth, inter)
+	}
+
+	// 4) Other shape commands (:angle, :rpipe, :cpipe) work cleanly, including ANGLE extras.
+	w.ExecCommand(":angle 7.5 7.5 0.6 0.6")
+	h.frame()
+	angleText := strings.Join(w.TextBox("SHAPE").Text(), "\n")
+	for _, want := range []string{"Imin=", "Cx  =", "Cy  =", "Zmin="} {
+		if !strings.Contains(angleText, want) {
+			t.Fatalf("ANGLE shape text missing %q:\n%s", want, angleText)
+		}
+	}
+	w.ExecCommand(":rpipe 30 30 1.2 1.2")
+	h.frame()
+	w.ExecCommand(":cpipe 40 1.2")
+	h.frame()
+	if w.textBoxRects["SHAPE"].Empty() {
+		t.Fatal("SHAPE rect empty after :cpipe")
+	}
+
+	// 5) :sec off and :shape off clear/hide their overlays.
+	w.ExecCommand(":sec off")
+	h.frame()
+	if _, ok := w.textBoxRects["SECTION"]; ok {
+		t.Fatal("SECTION rect should disappear after :sec off")
+	}
+	w.ExecCommand(":shape off")
+	h.frame()
+	if _, ok := w.textBoxRects["SHAPE"]; ok {
+		t.Fatal("SHAPE rect should disappear after :shape off")
+	}
+
+	// :hkyou off also clears SHAPE.
+	w.ExecCommand(":hkyou 20 10 0.55 0.8")
+	h.frame()
+	if w.textBoxRects["SHAPE"].Empty() {
+		t.Fatal("SHAPE rect should reappear after :hkyou")
+	}
+	w.ExecCommand(":hkyou off")
+	h.frame()
+	if _, ok := w.textBoxRects["SHAPE"]; ok {
+		t.Fatal("SHAPE rect should disappear after :hkyou off")
+	}
+
+	// 6) Fig2 text commands ('pagetitle, 'title, 'data, 'viewpoint, 'position) render and respect resize.
+	w.ExecCommand("'pagetitle 構造解析図")
+	w.ExecCommand("'title 1階伏図")
+	w.ExecCommand("'data")
+	w.ExecCommand("'viewpoint")
+	h.frame()
+	for _, name := range []string{"PAGETITLE", "TITLE", "DATA", "VIEWPOINT"} {
+		if r, ok := w.textBoxRects[name]; !ok || r.Empty() {
+			t.Fatalf("expected non-empty rect for Fig2 textbox %s, got %v", name, r)
+		}
+	}
+	// Explicit 'position must survive canvas resize while default positions follow resize.
+	w.ExecCommand("'position TITLE 140 260")
+	ptX0, ptY0 := w.TextBox("PAGETITLE").Position()
+	h.size = image.Pt(1400, 1050)
+	h.frame()
+	ptX1, ptY1 := w.TextBox("PAGETITLE").Position()
+	if ptX1 != ptX0 || ptY1 == ptY0 {
+		t.Fatalf("PAGETITLE default Y did not track resize: before=(%v,%v) after=(%v,%v)", ptX0, ptY0, ptX1, ptY1)
+	}
+	tx, ty := w.TextBox("TITLE").Position()
+	if tx != 140 || ty != 260 {
+		t.Fatalf("explicit TITLE position was overwritten on resize: got (%v,%v) want (140,260)", tx, ty)
+	}
+	w.ExecCommand("'!pagetitle")
+	w.ExecCommand("'!title")
+	h.frame()
+	if _, ok := w.textBoxRects["PAGETITLE"]; ok {
+		t.Fatal("PAGETITLE should be hidden after '!pagetitle")
+	}
+	if _, ok := w.textBoxRects["TITLE"]; ok {
+		t.Fatal("TITLE should be hidden after '!title")
+	}
+}
+
+func TestGioKeyboardRotateAndPanHold(t *testing.T) {
+	h := newUIHarness(t)
+	w := h.w
+	v := w.frame.View
+	v.Angle = []float64{30, 45}
+	v.Center = []float64{400, 300}
+	h.frame()
+
+	tap := func(name key.Name, mod key.Modifiers) {
+		h.router.Queue(key.Event{Name: name, State: key.Press, Modifiers: mod})
+		h.frame()
+		h.router.Queue(key.Event{Name: name, State: key.Release, Modifiers: mod})
+		h.frame()
+	}
+
+	// 1) Single-tap rotation: H=left (+Angle[1]), L=right (-Angle[1]), J=down (+Angle[0]), K=up (-Angle[0]).
+	tap("H", key.ModCtrl)
+	if v.Angle[1] != 50 || v.Angle[0] != 30 {
+		t.Fatalf("Ctrl+H angle=%v, want [30 50]", v.Angle)
+	}
+	tap("L", key.ModCtrl)
+	if v.Angle[1] != 45 || v.Angle[0] != 30 {
+		t.Fatalf("Ctrl+L angle=%v, want [30 45]", v.Angle)
+	}
+	tap("J", key.ModCtrl)
+	if v.Angle[0] != 35 || v.Angle[1] != 45 {
+		t.Fatalf("Ctrl+J angle=%v, want [35 45]", v.Angle)
+	}
+	tap("K", key.ModCtrl)
+	if v.Angle[0] != 30 || v.Angle[1] != 45 {
+		t.Fatalf("Ctrl+K angle=%v, want [30 45]", v.Angle)
+	}
+
+	// 2) Single-tap pan: Ctrl+Shift+H/J/K/L (H=left, J=down, K=up, L=right in Gio top-down Y).
+	tap("H", key.ModCtrl|key.ModShift)
+	if v.Center[0] != 380 || v.Center[1] != 300 {
+		t.Fatalf("Ctrl+Shift+H center=%v, want [380 300]", v.Center)
+	}
+	tap("L", key.ModCtrl|key.ModShift)
+	if v.Center[0] != 400 || v.Center[1] != 300 {
+		t.Fatalf("Ctrl+Shift+L center=%v, want [400 300]", v.Center)
+	}
+	tap("J", key.ModCtrl|key.ModShift)
+	if v.Center[0] != 400 || v.Center[1] != 320 {
+		t.Fatalf("Ctrl+Shift+J center=%v, want [400 320]", v.Center)
+	}
+	tap("K", key.ModCtrl|key.ModShift)
+	if v.Center[0] != 400 || v.Center[1] != 300 {
+		t.Fatalf("Ctrl+Shift+K center=%v, want [400 300]", v.Center)
+	}
+
+	// 3) Holding Ctrl+H continues rotating smoothly after the hold delay until released.
+	h.router.Queue(key.Event{Name: "H", State: key.Press, Modifiers: key.ModCtrl})
+	h.frame()
+	afterTap := v.Angle[1]
+	if afterTap != 50 {
+		t.Fatalf("hold start angle[1]=%v, want 50", afterTap)
+	}
+	// Advance past hold delay and tick several 50ms frames.
+	h.now = h.now.Add(keyNavHoldDelay)
+	h.frame()
+	for i := 0; i < 4; i++ {
+		h.now = h.now.Add(50 * time.Millisecond)
+		h.frame()
+	}
+	afterHold := v.Angle[1]
+	if afterHold <= afterTap+10 {
+		t.Fatalf("holding Ctrl+H did not continue rotating: afterTap=%v afterHold=%v", afterTap, afterHold)
+	}
+	// Release H -> rotation stops immediately.
+	h.router.Queue(key.Event{Name: "H", State: key.Release, Modifiers: key.ModCtrl})
+	h.frame()
+	stoppedAngle := v.Angle[1]
+	h.now = h.now.Add(100 * time.Millisecond)
+	h.frame()
+	if v.Angle[1] != stoppedAngle {
+		t.Fatalf("rotation did not stop after H release: %v -> %v", stoppedAngle, v.Angle[1])
+	}
+
+	// 4) Holding Ctrl+Shift+K continues panning upward until Ctrl is released.
+	h.router.Queue(key.Event{Name: "K", State: key.Press, Modifiers: key.ModCtrl | key.ModShift})
+	h.frame()
+	afterPanTap := v.Center[1]
+	h.now = h.now.Add(keyNavHoldDelay)
+	h.frame()
+	for i := 0; i < 4; i++ {
+		h.now = h.now.Add(50 * time.Millisecond)
+		h.frame()
+	}
+	if v.Center[1] >= afterPanTap-30 {
+		t.Fatalf("holding Ctrl+Shift+K did not continue panning up: tap=%v now=%v", afterPanTap, v.Center[1])
+	}
+	// Release Ctrl (before K) -> pan must stop immediately.
+	h.router.Queue(key.Event{Name: key.NameCtrl, State: key.Release})
+	h.frame()
+	stoppedY := v.Center[1]
+	h.now = h.now.Add(100 * time.Millisecond)
+	h.frame()
+	if v.Center[1] != stoppedY {
+		t.Fatalf("pan did not stop after Ctrl release: %v -> %v", stoppedY, v.Center[1])
 	}
 }

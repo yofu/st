@@ -376,13 +376,115 @@ func TestInteractiveHoverAndFrameReplacement(t *testing.T) {
 func TestInteractiveCommandFieldShortcut(t *testing.T) {
 	h := interactiveFixture(t)
 	s := startCommand(t, h, "DISTS")
-	h.router.Queue(key.Event{Name: "L", State: key.Press, Modifiers: key.ModCtrl})
+	// Ctrl+H rotates the view without aborting the active interactive command.
+	a1 := h.w.frame.View.Angle[1]
+	h.router.Queue(key.Event{Name: "H", State: key.Press, Modifiers: key.ModCtrl})
+	h.frame()
+	h.router.Queue(key.Event{Name: "H", State: key.Release, Modifiers: key.ModCtrl})
+	h.frame()
+	if h.w.frame.View.Angle[1] <= a1 {
+		t.Fatalf("Ctrl+H did not rotate during interactive command: before=%v after=%v", a1, h.w.frame.View.Angle[1])
+	}
+	h.router.Queue(key.Event{Name: "C", State: key.Press, Modifiers: key.ModAlt})
 	h.frame()
 	h.frame()
 	if !h.router.Source().Focused(&h.w.ui.command) {
-		t.Fatal("Ctrl+L did not return focus to command field")
+		t.Fatal("Alt+C did not return focus to command field")
 	}
 	// Esc from the editor still terminates the canvas command.
 	h.key(key.NameEscape)
 	sessionDone(t, s)
+}
+
+func TestGioCanvasCursorAndNodeSnap(t *testing.T) {
+	h := interactiveFixture(t)
+	w := h.w
+	ox, oy := float32(w.ui.canvasRect.Min.X), float32(w.ui.canvasRect.Min.Y)
+
+	// 1) Idle SELECT mode: default arrow cursor and no node snap.
+	if got := w.canvasCursor(); got != pointer.CursorDefault {
+		t.Fatalf("idle cursor = %v, want CursorDefault", got)
+	}
+	n1 := w.frame.Nodes[1]
+	p1 := f32.Pt(float32(n1.Pcoord[0]), float32(n1.Pcoord[1]))
+	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(p1.X+4+ox, p1.Y+3+oy)})
+	h.frame()
+	if w.ui.snapActive {
+		t.Fatal("snap should not activate in idle SELECT mode")
+	}
+
+	// 2) DISTS waits for nodes: crosshair cursor and snaps to nearest node within radius.
+	s := startCommand(t, h, "DISTS")
+	h.frame()
+	if got := w.canvasCursor(); got != pointer.CursorCrosshair {
+		t.Fatalf("DISTS cursor = %v, want CursorCrosshair", got)
+	}
+	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(p1.X+5+ox, p1.Y-4+oy)})
+	h.frame()
+	if !w.ui.snapActive || w.ui.snapNodeNum != 1 {
+		t.Fatalf("DISTS did not snap to node 1: active=%v num=%d", w.ui.snapActive, w.ui.snapNodeNum)
+	}
+	if w.ui.snapPosition != p1 {
+		t.Fatalf("snap position = %v, want %v", w.ui.snapPosition, p1)
+	}
+	if !strings.Contains(w.ui.snapLabel, "NODE 1") {
+		t.Fatalf("unexpected snap label: %q", w.ui.snapLabel)
+	}
+	// Moving far away clears snap; leaving canvas also clears snap.
+	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(ox+5, oy+5)})
+	h.frame()
+	if w.ui.snapActive {
+		t.Fatal("snap remained active away from nodes")
+	}
+	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(p1.X+ox, p1.Y+oy)})
+	h.frame()
+	if !w.ui.snapActive {
+		t.Fatal("expected snap on node 1 before Leave")
+	}
+	h.router.Queue(pointer.Event{Kind: pointer.Leave, Source: pointer.Mouse})
+	h.frame()
+	if w.ui.snapActive {
+		t.Fatal("snap remained active after pointer.Leave")
+	}
+	h.key(key.NameEscape)
+	sessionDone(t, s)
+	h.frame()
+	if got := w.canvasCursor(); got != pointer.CursorDefault {
+		t.Fatalf("cursor after Esc = %v, want CursorDefault", got)
+	}
+
+	// 3) ERASE waits for elements (not nodes): pointer cursor and no node snap.
+	s = startCommand(t, h, "ERASE")
+	h.frame()
+	if got := w.canvasCursor(); got != pointer.CursorPointer {
+		t.Fatalf("ERASE cursor = %v, want CursorPointer", got)
+	}
+	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(p1.X+ox, p1.Y+oy)})
+	h.frame()
+	if w.ui.snapActive {
+		t.Fatal("ERASE should not show node snap")
+	}
+	h.key(key.NameEscape)
+	sessionDone(t, s)
+
+	// 4) FENCE uses crosshair cursor.
+	s = startCommand(t, h, "FENCE")
+	h.frame()
+	if got := w.canvasCursor(); got != pointer.CursorCrosshair {
+		t.Fatalf("FENCE cursor = %v, want CursorCrosshair", got)
+	}
+	h.key(key.NameEscape)
+	sessionDone(t, s)
+
+	// 5) Middle drag shows grabbing cursor until release.
+	h.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonTertiary, Position: f32.Pt(ox+100, oy+100)})
+	h.frame()
+	if got := w.canvasCursor(); got != pointer.CursorGrabbing {
+		t.Fatalf("middle drag cursor = %v, want CursorGrabbing", got)
+	}
+	h.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: f32.Pt(ox+100, oy+100)})
+	h.frame()
+	if got := w.canvasCursor(); got != pointer.CursorDefault {
+		t.Fatalf("cursor after middle release = %v, want CursorDefault", got)
+	}
 }

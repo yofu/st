@@ -6,6 +6,7 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/gpu/headless"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -228,5 +229,124 @@ func TestGioCanvasBackgroundContrastRendering(t *testing.T) {
 	}
 	if brightLine < 100 {
 		t.Fatalf("black line on black canvas was not rendered in white: %d bright pixels", brightLine)
+	}
+}
+
+func TestGioSectionAndShapeRendering(t *testing.T) {
+	h := newUIHarness(t)
+	h.size = image.Pt(1100, 720)
+	h.frame()
+	w := h.w
+	f := w.frame
+	prop := &st.Prop{Num: 101}
+	f.Props[101] = prop
+	sec := f.AddSect(101)
+	sec.Name = "H-300x150x6.5x9"
+	fig := st.NewFig()
+	fig.Num = 1
+	fig.Prop = prop
+	fig.Value["AREA"] = 46.78
+	sec.Figs = []*st.Fig{fig}
+
+	w.ExecCommand(":sec 101")
+	w.ExecCommand(":hkyou 30 15 0.65 0.9")
+
+	gpu, err := headless.NewWindow(h.size.X, h.size.Y)
+	if err != nil {
+		t.Skipf("Direct3D unavailable: %v", err)
+	}
+	defer gpu.Release()
+
+	for _, dark := range []bool{false, true} {
+		w.SetCanvasDark(dark)
+		h.frame()
+		if err := gpu.Frame(&h.ops); err != nil {
+			t.Fatal(err)
+		}
+		img := image.NewRGBA(image.Rectangle{Max: h.size})
+		if err := gpu.Screenshot(img); err != nil {
+			t.Fatal(err)
+		}
+		ox, oy := w.ui.canvasRect.Min.X, w.ui.canvasRect.Min.Y
+		for _, name := range []string{"SECTION", "SHAPE"} {
+			r := w.textBoxRects[name]
+			if r.Empty() {
+				t.Fatalf("dark=%t: %s rect is empty", dark, name)
+			}
+			ink := 0
+			for y := r.Min.Y + 4; y < r.Max.Y-4; y++ {
+				for x := r.Min.X + 4; x < r.Max.X-4; x++ {
+					p := img.RGBAAt(ox+x, oy+y)
+					if dark {
+						if p.R > 80 || p.G > 80 || p.B > 80 {
+							ink++
+						}
+					} else {
+						if p.R < 180 || p.G < 180 || p.B < 180 {
+							ink++
+						}
+					}
+				}
+			}
+			if ink < 50 {
+				t.Fatalf("dark=%t: %s overlay had too few visible ink pixels (%d) in rect %v", dark, name, ink, r)
+			}
+		}
+	}
+}
+
+func TestGioNodeSnapRendering(t *testing.T) {
+	h := interactiveFixture(t)
+	h.size = image.Pt(900, 640)
+	h.frame()
+	h.w.showCanvasCenter()
+	h.frame()
+	w := h.w
+	n := w.frame.Nodes[1]
+
+	s := startCommand(t, h, "DISTS")
+	defer func() {
+		h.key(key.NameEscape)
+		sessionDone(t, s)
+	}()
+
+	ox, oy := float32(w.ui.canvasRect.Min.X), float32(w.ui.canvasRect.Min.Y)
+	px, py := float32(n.Pcoord[0]), float32(n.Pcoord[1])
+	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(px+3+ox, py-3+oy)})
+	h.frame()
+	if !w.ui.snapActive {
+		t.Fatal("expected node snap to be active during DISTS")
+	}
+
+	gpu, err := headless.NewWindow(h.size.X, h.size.Y)
+	if err != nil {
+		t.Skipf("Direct3D unavailable: %v", err)
+	}
+	defer gpu.Release()
+
+	for _, dark := range []bool{false, true} {
+		w.SetCanvasDark(dark)
+		h.frame()
+		if err := gpu.Frame(&h.ops); err != nil {
+			t.Fatal(err)
+		}
+		img := image.NewRGBA(image.Rectangle{Max: h.size})
+		if err := gpu.Screenshot(img); err != nil {
+			t.Fatal(err)
+		}
+		cx, cy := int(ox+px), int(oy+py)
+		snapPixels := 0
+		for y := cy - 12; y <= cy+12; y++ {
+			for x := cx - 12; x <= cx+12; x++ {
+				p := img.RGBAAt(x, y)
+				// Yellow/amber snap ring has high R and G and low B.
+				if p.R > 180 && p.G > 100 && p.B < 80 {
+					snapPixels++
+				}
+			}
+		}
+		if snapPixels < 20 {
+			t.Fatalf("dark=%t: snap ring had too few visible yellow/amber pixels (%d) around (%d,%d)", dark, snapPixels, cx, cy)
+		}
 	}
 }

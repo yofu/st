@@ -1,6 +1,7 @@
 package stgio
 
 import (
+	"fmt"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -458,19 +459,25 @@ func (w *Window) interactiveKeyboard(gtx layout.Context) {
 			continue
 		}
 		// Focused canvas filters receive these before the global shortcuts.
-		// Keep command entry and file operations available during input waits.
-		if k.Modifiers&key.ModCtrl != 0 {
-			global := true
-			switch k.Name {
-			case "L", "O", "S", "I", "M", "R", key.NameTab:
-			default:
-				global = false
+		// Keep view navigation, command entry and file operations available during input waits.
+		if k.Name == key.NameCtrl && k.State == key.Release {
+			w.handleKeyNavEvent(k, gtx.Now)
+			continue
+		}
+		if k.Modifiers&key.ModAlt != 0 && k.Name == "C" {
+			if k.State == key.Press {
+				gtx.Execute(key.FocusCmd{Tag: &w.ui.command})
 			}
-			if global {
+			continue
+		}
+		if k.Modifiers&key.ModCtrl != 0 {
+			switch k.Name {
+			case "H", "J", "K", "L":
+				w.handleKeyNavEvent(k, gtx.Now)
+				continue
+			case "O", "S", "I", "M", "R", key.NameTab:
 				if k.State == key.Press {
 					switch k.Name {
-					case "L":
-						gtx.Execute(key.FocusCmd{Tag: &w.ui.command})
 					case "O":
 						w.fileDialog("Open")
 					case "S":
@@ -486,6 +493,10 @@ func (w *Window) interactiveKeyboard(gtx layout.Context) {
 					}
 				}
 				continue
+			}
+		} else if k.State == key.Release {
+			if _, ok := keyNavDirFromName(k.Name); ok {
+				w.handleKeyNavEvent(k, gtx.Now)
 			}
 		}
 		if k.Name == key.NameEscape && k.State == key.Press {
@@ -539,8 +550,58 @@ func (w *Window) interactiveKeyboard(gtx layout.Context) {
 	}
 }
 
+func (w *Window) canvasCursor() pointer.Cursor {
+	if w.middleDrag.Load() {
+		return pointer.CursorGrabbing
+	}
+	if w.mouseEditActive.Load() {
+		return pointer.CursorCrosshair
+	}
+	if s := w.interaction.Load(); s != nil {
+		if s.fenceMode.Load() {
+			return pointer.CursorCrosshair
+		}
+		s.mu.Lock()
+		wait := s.wait
+		s.mu.Unlock()
+		if !wait.waiting || wait.node != nil || wait.fence != nil || wait.pos != nil {
+			return pointer.CursorCrosshair
+		}
+		if wait.elem != nil || wait.click != nil || wait.axis != nil || wait.wheel != nil {
+			return pointer.CursorPointer
+		}
+		return pointer.CursorCrosshair
+	}
+	if w.ui != nil && w.ui.pending.Load() > 0 {
+		return pointer.CursorProgress
+	}
+	return pointer.CursorDefault
+}
+
+func (w *Window) nodeSnapActive() bool {
+	if w.mouse.edit != "" {
+		return true
+	}
+	s := w.interaction.Load()
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	waitingNode := s.wait.waiting && s.wait.node != nil
+	s.mu.Unlock()
+	return waitingNode
+}
+
 func (w *Window) snapshotCommandTail() {
-	w.ui.commandTail = nil
+	u := w.ui
+	u.commandTail = nil
+	u.snapActive = false
+	u.snapNodeNum = 0
+	u.snapLabel = ""
+	w.mouseEditActive.Store(w.mouse.edit != "")
+	if w.frame == nil {
+		return
+	}
 	if s := w.interaction.Load(); s != nil {
 		for _, n := range s.tail {
 			if n != nil {
@@ -548,10 +609,29 @@ func (w *Window) snapshotCommandTail() {
 				if w.frame.Show.PlotState&st.PLOT_UNDEFORMED == 0 {
 					p = n.Dcoord
 				}
-				w.ui.commandTail = append(w.ui.commandTail, f32.Pt(float32(p[0]), float32(p[1])))
+				u.commandTail = append(u.commandTail, f32.Pt(float32(p[0]), float32(p[1])))
 			}
 		}
 	}
+	if !u.cursorInCanvas || !w.nodeSnapActive() {
+		return
+	}
+	nodeRadius := 15.0
+	if w.viewer != nil {
+		nodeRadius = 14 * w.viewer.scale
+	}
+	n := w.frame.PickNode(float64(u.cursorPosition.X), float64(u.cursorPosition.Y), nodeRadius)
+	if n == nil {
+		return
+	}
+	p := n.Pcoord
+	if w.frame.Show.PlotState&st.PLOT_UNDEFORMED == 0 {
+		p = n.Dcoord
+	}
+	u.snapActive = true
+	u.snapPosition = f32.Pt(float32(p[0]), float32(p[1]))
+	u.snapNodeNum = n.Num
+	u.snapLabel = fmt.Sprintf("NODE %d (%.3f, %.3f, %.3f)", n.Num, n.Coord[0], n.Coord[1], n.Coord[2])
 }
 
 var _ st.Commander = (*interactiveCommand)(nil)

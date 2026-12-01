@@ -144,13 +144,18 @@ func (w *Window) startMouseEdit(mode string) {
 	w.mouse.edit = mode
 	w.mouse.lastEdit = mode
 	w.mouse.editNode = nil
+	w.mouseEditActive.Store(mode != "")
 	if mode == "bond" {
 		w.History("TOGGLEBOND: 端部節点をクリックしてください。右クリック/Escで終了。")
 	} else {
 		w.History("EDITPLATEELEM: 変更元節点、変更先節点の順にクリックしてください。右クリック/Escで終了。")
 	}
 }
-func (w *Window) stopMouseEdit() { w.mouse.edit = ""; w.mouse.editNode = nil }
+func (w *Window) stopMouseEdit() {
+	w.mouse.edit = ""
+	w.mouse.editNode = nil
+	w.mouseEditActive.Store(false)
+}
 
 func (w *Window) mouseEditClick() {
 	n := w.frame.PickNode(float64(w.end.X), float64(w.end.Y), 15)

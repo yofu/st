@@ -113,7 +113,12 @@ type userInterface struct {
 	selectionStart       f32.Point
 	selectionEnd         f32.Point
 	cursorPosition       f32.Point
+	cursorInCanvas       bool
 	commandTail          []f32.Point
+	snapActive           bool
+	snapPosition         f32.Point
+	snapNodeNum          int
+	snapLabel            string
 	historyRect          image.Rectangle
 	commandRect          image.Rectangle
 	panelRect            image.Rectangle
@@ -514,25 +519,39 @@ func (w *Window) keyboard(gtx layout.Context) {
 			key.Filter{Focus: &u.command, Name: "[", Required: key.ModCtrl},
 			key.Filter{Name: "A", Required: key.ModCtrl, Optional: key.ModShift},
 			key.Filter{Focus: &u.command, Name: "E", Required: key.ModCtrl}, key.Filter{Focus: &u.command, Name: "X", Required: key.ModCtrl},
-			key.Filter{Name: "D", Required: key.ModCtrl}, key.Filter{Name: "H", Required: key.ModCtrl},
+			key.Filter{Name: "D", Required: key.ModCtrl, Optional: key.ModShift},
+			key.Filter{Name: "H", Required: key.ModCtrl, Optional: key.ModShift},
+			key.Filter{Name: "J", Required: key.ModCtrl, Optional: key.ModShift},
+			key.Filter{Name: "K", Required: key.ModCtrl, Optional: key.ModShift},
+			key.Filter{Name: "L", Required: key.ModCtrl, Optional: key.ModShift},
+			key.Filter{Name: key.NameCtrl, Optional: key.ModShift | key.ModAlt | key.ModSuper},
+			key.Filter{Name: "L", Required: key.ModAlt},
+			key.Filter{Name: "C", Required: key.ModAlt},
 			key.Filter{Name: "F", Required: key.ModCtrl},
 			key.Filter{Name: "U", Required: key.ModCtrl, Optional: key.ModShift},
 			key.Filter{Name: "Z", Required: key.ModCtrl}, key.Filter{Name: "Y", Required: key.ModCtrl},
 			key.Filter{Name: "I", Required: key.ModCtrl}, key.Filter{Name: "M", Required: key.ModCtrl}, key.Filter{Name: "R", Required: key.ModCtrl},
 			key.Filter{Name: "O", Required: key.ModCtrl}, key.Filter{Name: "S", Required: key.ModCtrl},
-			key.Filter{Name: "L", Required: key.ModCtrl, Optional: key.ModShift},
 		)
 		if !ok {
 			break
 		}
 		k, ok := ev.(key.Event)
-		if !ok || k.State != key.Press {
+		if !ok {
+			continue
+		}
+		if k.State == key.Release {
+			w.handleKeyNavEvent(k, gtx.Now)
+			continue
+		}
+		if k.State != key.Press {
 			continue
 		}
 		u.mu.Lock()
 		hasQuestion := u.question != nil
 		u.mu.Unlock()
 		if (hasQuestion || u.modal != nil) && k.Name != key.NameEscape {
+			w.stopKeyNav()
 			continue
 		}
 		switch k.Name {
@@ -573,9 +592,21 @@ func (w *Window) keyboard(gtx layout.Context) {
 				w.completeCommand()
 			}
 		case "D":
-			w.menuAction("isolate")
-		case "H":
-			w.menuAction("hide")
+			if k.Modifiers&key.ModShift != 0 {
+				w.menuAction("hide")
+			} else {
+				w.menuAction("isolate")
+			}
+		case "H", "J", "K", "L":
+			if k.Name == "L" && k.Modifiers&key.ModAlt != 0 {
+				w.menuAction("lock-selected")
+			} else {
+				w.handleKeyNavEvent(k, gtx.Now)
+			}
+		case "C":
+			if k.Modifiers&key.ModAlt != 0 {
+				gtx.Execute(key.FocusCmd{Tag: &u.command})
+			}
 		case "F":
 			w.menuAction("focus-selected")
 		case "U":
@@ -621,13 +652,8 @@ func (w *Window) keyboard(gtx layout.Context) {
 			w.fileDialog("Open")
 		case "S":
 			w.menuAction("save")
-		case "L":
-			if k.Modifiers&key.ModShift != 0 {
-				w.menuAction("lock-selected")
-			} else {
-				gtx.Execute(key.FocusCmd{Tag: &u.command})
-			}
 		case key.NameEscape:
+			w.stopKeyNav()
 			u.mu.Lock()
 			q := u.question
 			u.mu.Unlock()
@@ -695,6 +721,8 @@ func (w *Window) layoutCommand(gtx layout.Context) layout.Dimensions {
 		} else {
 			coordText = "Working..."
 		}
+	} else if u.snapLabel != "" {
+		coordText = u.snapLabel
 	} else if progress != "" {
 		coordText = progress
 	}

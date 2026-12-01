@@ -1,6 +1,7 @@
 package stgio
 
 import (
+	"image"
 	"image/color"
 	"math"
 
@@ -49,17 +50,39 @@ func (u *userInterface) updateSelectionOverlay(ev event.Event) {
 func (w *Window) drawCanvasOverlay(gtx layout.Context) {
 	u := w.ui
 	if len(u.commandTail) > 0 {
+		endPt := u.cursorPosition
+		if u.snapActive {
+			endPt = u.snapPosition
+		}
 		var p clip.Path
 		p.Begin(gtx.Ops)
 		p.MoveTo(u.commandTail[0])
 		for _, point := range u.commandTail[1:] {
 			p.LineTo(point)
 		}
-		p.LineTo(u.cursorPosition)
+		p.LineTo(endPt)
 		if len(u.commandTail) > 1 {
 			p.LineTo(u.commandTail[0])
 		}
 		paint.FillShape(gtx.Ops, color.NRGBA{G: 130, B: 220, A: 255}, clip.Stroke{Path: p.End(), Width: 1}.Op())
+	}
+	if u.snapActive {
+		cx := int(math.Round(float64(u.snapPosition.X)))
+		cy := int(math.Round(float64(u.snapPosition.Y)))
+		r := max(gtx.Dp(7), 7)
+		ringBounds := image.Rect(cx-r, cy-r, cx+r, cy+r)
+		strokeColor := color.NRGBA{R: 230, G: 130, B: 0, A: 255}
+		fillColor := color.NRGBA{R: 255, G: 210, B: 0, A: 72}
+		if w.canvasDark {
+			strokeColor = color.NRGBA{R: 255, G: 225, B: 0, A: 255}
+			fillColor = color.NRGBA{R: 255, G: 225, B: 0, A: 64}
+		}
+		paint.FillShape(gtx.Ops, fillColor, clip.Ellipse(ringBounds).Op(gtx.Ops))
+		ringWidth := float32(max(gtx.Dp(2), 2))
+		paint.FillShape(gtx.Ops, strokeColor, clip.Stroke{Path: clip.Ellipse(ringBounds).Path(gtx.Ops), Width: ringWidth}.Op())
+		dotR := max(gtx.Dp(2), 2)
+		dotBounds := image.Rect(cx-dotR, cy-dotR, cx+dotR, cy+dotR)
+		paint.FillShape(gtx.Ops, strokeColor, clip.Ellipse(dotBounds).Op(gtx.Ops))
 	}
 	if !u.selectionOverlay {
 		return

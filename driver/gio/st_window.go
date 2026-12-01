@@ -82,9 +82,12 @@ type Window struct {
 	fixRotate, fixMove             bool
 	animation                      *viewAnimation
 	viewAnimating                  atomic.Bool
+	keyNav                         keyNavState
 	commandDraft                   atomic.Pointer[commandDraft]
 	interaction                    atomic.Pointer[interactiveCommand]
 	interactionFocus, commandFocus atomic.Bool
+	middleDrag                     atomic.Bool
+	mouseEditActive                atomic.Bool
 	press                          pointer.Buttons
 	selected                       image.Rectangle
 	selecting                      bool
@@ -101,6 +104,11 @@ type Window struct {
 	lastfig2command string
 	lastcommand     func(st.Commander) chan bool
 	textBox         map[string]*st.TextBox
+	textBoxRects    map[string]image.Rectangle
+	textBoxDefaults map[string][2]float64
+	overlayWidths   map[string]int
+	shapeData       st.Shape
+	dpiScale        float64
 	textAlignment   int
 	// glasses         map[string]*Glass
 }
@@ -143,6 +151,10 @@ func NewWindow(w *app.Window) *Window {
 		lastfig2command: "",
 		lastcommand:     nil,
 		textBox:         make(map[string]*st.TextBox),
+		textBoxRects:    make(map[string]image.Rectangle),
+		textBoxDefaults: make(map[string][2]float64),
+		overlayWidths:   make(map[string]int),
+		dpiScale:        1.0,
 		textAlignment:   st.SOUTH_WEST,
 		// glasses:         make(map[string]*Glass),
 	}
@@ -188,13 +200,26 @@ func (stw *Window) Run(w *app.Window) error {
 func (stw *Window) prepareCanvas(gtx layout.Context) {
 	stw.context = gtx
 	previousSize := stw.canvasSize
+	previousScale := stw.dpiScale
 	stw.canvasSize = gtx.Constraints.Max
+	scale := float64(gtx.Metric.PxPerDp)
+	if scale < 1.0 {
+		scale = 1.0
+	}
+	stw.dpiScale = scale
+	if previousScale != stw.dpiScale {
+		clear(stw.overlayWidths)
+	}
+	if previousSize != stw.canvasSize || previousScale != stw.dpiScale {
+		stw.updateDefaultTextBoxPositions()
+	}
 	if previousSize != stw.canvasSize {
 		if previousSize == (image.Point{}) && stw.animation != nil && stw.animation.owner == stw.frame {
 			// A view requested before the first frame must survive initial sizing.
 			stw.frame.View = stw.animation.to.Copy()
 		}
 		stw.cancelViewAnimation()
+		stw.stopKeyNav()
 		stw.sceneDirty.Store(true)
 	}
 	if previousSize == (image.Point{}) && stw.frame != nil && len(stw.frame.Nodes) > 0 {
@@ -215,7 +240,7 @@ func (stw *Window) collectCanvasInput(gtx layout.Context, bounds image.Rectangle
 	for {
 		ev, ok := gtx.Event(pointer.Filter{
 			Target:  &stw.pointerTag,
-			Kinds:   pointer.Press | pointer.Release | pointer.Move | pointer.Drag | pointer.Scroll | pointer.Cancel,
+			Kinds:   pointer.Press | pointer.Release | pointer.Move | pointer.Drag | pointer.Scroll | pointer.Cancel | pointer.Enter | pointer.Leave,
 			ScrollY: pointer.ScrollRange{Min: -1000000, Max: 1000000},
 		}, key.Filter{Name: key.NameEscape}, key.FocusFilter{Target: &stw.pointerTag})
 		if !ok {
@@ -256,8 +281,14 @@ func (stw *Window) collectCanvasInput(gtx layout.Context, bounds image.Rectangle
 		}
 	}
 	for _, e := range events {
-		if p, ok := e.(pointer.Event); ok && p.Kind != pointer.Cancel {
-			stw.ui.cursorPosition = p.Position
+		if p, ok := e.(pointer.Event); ok {
+			switch p.Kind {
+			case pointer.Leave, pointer.Cancel:
+				stw.ui.cursorInCanvas = false
+			default:
+				stw.ui.cursorPosition = p.Position
+				stw.ui.cursorInCanvas = true
+			}
 		}
 		stw.ui.fenceOverlay = stw.fenceCommandActive()
 		if stw.viewer == nil && (stw.interaction.Load() == nil || stw.ui.fenceOverlay) {
@@ -277,7 +308,7 @@ func (stw *Window) collectCanvasInput(gtx layout.Context, bounds image.Rectangle
 		stw.canvasEvents = append(stw.canvasEvents, e)
 	}
 	area := clip.Rect(bounds).Push(gtx.Ops)
-	pointer.CursorCrosshair.Add(gtx.Ops)
+	stw.canvasCursor().Add(gtx.Ops)
 	event.Op(gtx.Ops, &stw.pointerTag)
 	area.Pop()
 }
@@ -303,6 +334,7 @@ func (stw *Window) applyCanvasInput() {
 				stw.cancelCanvasDrag()
 				stw.stopMouseEdit()
 				stw.cancelViewAnimation()
+		stw.stopKeyNav()
 			}
 		}
 	}
@@ -365,12 +397,7 @@ func (stw *Window) drawCanvas(gtx layout.Context) {
 		st.DrawFrame(stw, stw.frame, stw.frame.Show.ColorMode, false)
 		stw.frame.Show.ConfSize = origConfSize
 		if stw.viewer == nil {
-			stw.Foreground(stw.frame.Show.CanvasFontColor)
-			for _, box := range stw.TextBoxes() {
-				if !box.IsHidden(stw.frame.Show) {
-					st.DrawText(stw, box)
-				}
-			}
+			stw.drawCanvasTextBoxes(gtx)
 		}
 		stw.drawSelection()
 		stw.drawMouseRange()
@@ -396,6 +423,7 @@ func (stw *Window) handlePointer(e pointer.Event) {
 			return
 		}
 		stw.cancelViewAnimation()
+		stw.stopKeyNav()
 		buttons := e.Buttons & (pointer.ButtonPrimary | pointer.ButtonTertiary | pointer.ButtonSecondary)
 		if buttons == 0 {
 			return
@@ -405,6 +433,7 @@ func (stw *Window) handlePointer(e pointer.Event) {
 		stw.dragLast = e.Position
 		stw.dragID = e.PointerID
 		stw.press = buttons
+		stw.middleDrag.Store(buttons&pointer.ButtonTertiary != 0)
 		if stw.interaction.Load() == nil || buttons&pointer.ButtonTertiary != 0 {
 			stw.beginMouseClick(e, buttons)
 		} else {
@@ -454,8 +483,12 @@ func (stw *Window) handlePointer(e pointer.Event) {
 			return
 		}
 		stw.cancelViewAnimation()
+		stw.stopKeyNav()
 		stw.end = e.Position
 		if stw.interactiveWheel(e) {
+			return
+		}
+		if stw.scrollTextBoxAt(e.Position, e.Scroll.Y) {
 			return
 		}
 		if stw.frame != nil && e.Scroll.Y != 0 {
@@ -481,6 +514,7 @@ func (stw *Window) handlePointer(e pointer.Event) {
 func (stw *Window) cancelCanvasDrag() {
 	stw.selecting = false
 	stw.press = 0
+	stw.middleDrag.Store(false)
 }
 
 func (stw *Window) updateCanvasDrag(position f32.Point, modifiers key.Modifiers) {
@@ -611,11 +645,15 @@ func (stw *Window) ExecCommand(command string) {
 			} else {
 				st.ErrorMessage(stw, err, st.ERROR)
 			}
+		} else {
+			stw.sceneDirty.Store(true)
 		}
 	case strings.HasPrefix(command, "'"):
 		err := st.Fig2Mode(stw, command)
 		if err != nil {
 			st.ErrorMessage(stw, err, st.ERROR)
+		} else {
+			stw.sceneDirty.Store(true)
 		}
 	}
 }
@@ -905,31 +943,6 @@ func (stw *Window) SearchFile(fn string) (string, error) {
 	return fn, fmt.Errorf("file not found: %s", fn)
 }
 
-func (stw *Window) ShapeData(sh st.Shape) {
-	// shapedata = sh
-	// var tb *st.TextBox
-	// if t, tok := stw.textBox["SHAPE"]; tok {
-	// 	tb = t
-	// } else {
-	// 	tb = st.NewTextBox(NewFont())
-	// 	tb.Show()
-	// 	w, h := stw.GetCanvasSize()
-	// 	tb.SetPosition(float64(w-250), float64(h-225))
-	// 	stw.textBox["SHAPE"] = tb
-	// }
-	// var otp bytes.Buffer
-	// otp.WriteString(fmt.Sprintf("%s\n", sh.String()))
-	// otp.WriteString(fmt.Sprintf("A   = %10.4f [cm2]\n", sh.A()))
-	// otp.WriteString(fmt.Sprintf("Asx = %10.4f [cm2]\n", sh.Asx()))
-	// otp.WriteString(fmt.Sprintf("Asy = %10.4f [cm2]\n", sh.Asy()))
-	// otp.WriteString(fmt.Sprintf("Ix  = %10.4f [cm4]\n", sh.Ix()))
-	// otp.WriteString(fmt.Sprintf("Iy  = %10.4f [cm4]\n", sh.Iy()))
-	// otp.WriteString(fmt.Sprintf("J   = %10.4f [cm4]\n", sh.J()))
-	// otp.WriteString(fmt.Sprintf("Zx  = %10.4f [cm3]\n", sh.Zx()))
-	// otp.WriteString(fmt.Sprintf("Zy  = %10.4f [cm3]\n", sh.Zy()))
-	// tb.SetText(strings.Split(otp.String(), "\n"))
-}
-
 func (stw *Window) ToggleFixRotate() {
 	stw.fixRotate = !stw.fixRotate
 }
@@ -940,12 +953,18 @@ func (stw *Window) ToggleFixMove() {
 
 func (stw *Window) SetShowPrintRange(val bool) {
 	showprintrange = val
-	st.SetPosition(stw)
+	if stw.frame != nil {
+		st.SetPosition(stw)
+	}
+	stw.sceneDirty.Store(true)
 }
 
 func (stw *Window) ToggleShowPrintRange() {
 	showprintrange = !showprintrange
-	st.SetPosition(stw)
+	if stw.frame != nil {
+		st.SetPosition(stw)
+	}
+	stw.sceneDirty.Store(true)
 }
 
 func (stw *Window) CurrentLap(message string, step, total int) {
@@ -953,53 +972,6 @@ func (stw *Window) CurrentLap(message string, step, total int) {
 	stw.ui.progress = fmt.Sprintf("%s %d / %d", message, step, total)
 	stw.ui.mu.Unlock()
 	stw.QueueRedrawAll()
-}
-
-func (stw *Window) SectionData(sec *st.Sect) {
-	if stw.viewer != nil {
-		text := strings.TrimSpace(sec.InpString())
-		box := stw.TextBox("SECTION")
-		box.SetText(strings.Split(text, "\n"))
-		box.Show()
-		stw.History(text)
-		return
-	}
-	// var tb *st.TextBox
-	// if t, tok := stw.textBox["SECTION"]; tok {
-	// 	tb = t
-	// } else {
-	// 	tb = st.NewTextBox(NewFont())
-	// 	tb.Show()
-	// 	w, h := stw.GetCanvasSize()
-	// 	tb.SetPosition(float64(w-250), float64(h-500))
-	// 	stw.textBox["SECTION"] = tb
-	// }
-	// tb.SetText(strings.Split(sec.InpString(), "\n"))
-	// if al := sec.Allow; al != nil {
-	// 	tb.AddText(strings.Split(al.String(), "\n")...)
-	// }
-	// tb.ScrollToTop()
-}
-
-func (stw *Window) TextBox(name string) *st.TextBox {
-	if stw.viewer != nil {
-		return stw.viewerTextBox(name)
-	}
-	// if _, tok := stw.textBox[name]; !tok {
-	// 	stw.textBox[name] = st.NewTextBox(stw.currentFont)
-	// }
-	// return stw.textBox[name]
-	return stw.viewerTextBox(name)
-}
-
-func (stw *Window) TextBoxes() []*st.TextBox {
-	rtn := make([]*st.TextBox, len(stw.textBox))
-	i := 0
-	for _, t := range stw.textBox {
-		rtn[i] = t
-		i++
-	}
-	return rtn
 }
 
 func (stw *Window) SetAngle(phi, theta float64) {
@@ -1120,6 +1092,10 @@ func (stw *Window) Close(bang bool) {
 			stw.SetFrame(st.NewFrame())
 			stw.UndoStack = st.NewUndoStack(10)
 			stw.textBox = make(map[string]*st.TextBox)
+			stw.textBoxRects = make(map[string]image.Rectangle)
+			stw.textBoxDefaults = make(map[string][2]float64)
+			stw.overlayWidths = make(map[string]int)
+			stw.shapeData = nil
 			stw.Changed(false)
 			stw.Redraw()
 		}
@@ -1197,22 +1173,3 @@ func (stw *Window) WindowZoom(factor float64, x, y float64) {
 var (
 	selectbox = []float64{0.0, 0.0, 0.0, 0.0}
 )
-
-func (stw *Window) SetTextboxPosition() {
-	sx, sy, _, ph := st.GetClipCoord(stw)
-	w, _ := stw.GetCanvasSize()
-	cw := float64(w)
-	// ch := float64(h)
-	if t, tok := stw.textBox["SECTION"]; tok {
-		t.SetPosition(cw-250, ph+sy-500)
-	}
-	if t, tok := stw.textBox["PAGETITLE"]; tok {
-		t.SetPosition(sx+100, ph-100)
-	}
-	if t, tok := stw.textBox["TITLE"]; tok {
-		t.SetPosition(sx+100, ph-200)
-	}
-	if t, tok := stw.textBox["DATA"]; tok {
-		t.SetPosition(sx+100, 200)
-	}
-}
