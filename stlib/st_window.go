@@ -147,7 +147,7 @@ func OpenFile(stw Window, filename string, readrcfile bool) error {
 	if frame != nil {
 		s = frame.Show
 	}
-	switch filepath.Ext(fn) {
+	switch strings.ToLower(filepath.Ext(fn)) {
 	default:
 		return fmt.Errorf("unknown file type")
 	case ".inp":
@@ -253,7 +253,7 @@ func SaveFile(stw Window, filename string) error {
 func ReadFile(stw Window, filename string) error {
 	var err error
 	frame := stw.Frame()
-	switch filepath.Ext(filename) {
+	switch strings.ToLower(filepath.Ext(filename)) {
 	default:
 		return fmt.Errorf("Unknown Format")
 	case ".inp":

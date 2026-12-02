@@ -57,6 +57,7 @@ func (w *Window) platformWindowEvent(e event.Event) {
 			// still being flushed before Gio's Win32 message loop starts.
 			go win.Run(func() {
 				installIMEFixSubclass(hwnd)
+				installFileDropSubclass(hwnd, w)
 			})
 		}
 	}

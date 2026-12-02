@@ -107,6 +107,8 @@ type userInterface struct {
 	canvasReady          bool
 	canvasRevision       int
 	canvasRect           image.Rectangle
+	dropCanvasRect       image.Rectangle
+	modalOpen            bool
 	selectionOverlay     bool
 	fenceOverlay         bool
 	selectionPointer     pointer.ID
@@ -418,6 +420,8 @@ func (w *Window) Layout(gtx layout.Context) layout.Dimensions {
 	w.interactiveKeyboard(gtx)
 	w.keyboard(gtx)
 	u.mu.Lock()
+	u.dropCanvasRect = u.canvasRect
+	u.modalOpen = u.modal != nil
 	blocked := u.question != nil
 	u.mu.Unlock()
 	body := gtx
