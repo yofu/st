@@ -655,7 +655,7 @@ func (w *Window) keyboard(gtx layout.Context) {
 		case "O":
 			w.fileDialog("Open")
 		case "S":
-			w.menuAction("save")
+			w.menuAction("showall")
 		case key.NameEscape:
 			w.stopKeyNav()
 			u.mu.Lock()

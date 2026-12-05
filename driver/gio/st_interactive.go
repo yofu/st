@@ -481,7 +481,7 @@ func (w *Window) interactiveKeyboard(gtx layout.Context) {
 					case "O":
 						w.fileDialog("Open")
 					case "S":
-						w.menuAction("save")
+						w.menuAction("showall")
 					case "I":
 						w.fileDialog("Insert")
 					case "M":

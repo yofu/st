@@ -740,10 +740,13 @@ func TestGioIUPShortcutsAndAxisRangeCommands(t *testing.T) {
 		t.Fatalf("Ctrl+D did not update Zrange: %v", f.Show.Zrange)
 	}
 
-	// 2) Ctrl+A shows all, Ctrl+Shift+D hides selected.
-	sendCtrl("A", key.ModCtrl)
+	// 2) Ctrl+S shows all (not Save), Ctrl+Shift+D hides selected.
+	sendCtrl("S", key.ModCtrl)
 	if eCol1.IsHidden(f.Show) || eFloor1.IsHidden(f.Show) {
-		t.Fatal("Ctrl+A did not restore all elements")
+		t.Fatal("Ctrl+S did not restore all elements")
+	}
+	if w.ui.modal != nil {
+		t.Fatal("Ctrl+S unexpectedly opened Save dialog")
 	}
 	w.SelectElem([]*st.Elem{eCol2})
 	sendCtrl("D", key.ModCtrl|key.ModShift)
