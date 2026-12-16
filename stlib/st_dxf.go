@@ -32,11 +32,8 @@ func (frame *Frame) ReadDxf(filename string, coord []float64, eps float64) (err 
 	if len(coord) < 3 {
 		coord = []float64{0.0, 0.0, 0.0}
 	}
-	if ok := strings.HasSuffix(string(f), "\r\n"); ok {
-		lis = strings.Split(string(f), "\r\n")
-	} else {
-		lis = strings.Split(string(f), "\n")
-	}
+	content := strings.ReplaceAll(string(f), "\r\n", "\n")
+	lis = strings.Split(content, "\n")
 	tmp := make([]string, 0)
 	var vertices []*Node
 	namehandle := make(map[int]string)
@@ -49,10 +46,18 @@ func (frame *Frame) ReadDxf(filename string, coord []float64, eps float64) (err 
 			}
 		}
 		if len(words) == 0 {
+			// DXF records are strict (group-code, value) 2-line pairs.
+			// Value lines (odd indices) may legitimately be empty (e.g., XDATA 1000 or 300);
+			// skipping them would shift all subsequent group codes and values out of phase.
+			if ind%2 == 1 {
+				if parse == 1 || parse == 2 {
+					tmp = append(tmp, "")
+				}
+			}
 			continue
 		}
 		first := words[0]
-		if first == "SECTION" {
+		if ind%2 == 1 && first == "SECTION" && ind+2 < len(lis) {
 			str := strings.ToUpper(strings.Replace(lis[ind+2], " ", "", -1))
 			switch str {
 			case "ENTITIES":
